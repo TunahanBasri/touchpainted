@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="README.tr.md">Türkçe</a> ·
+  <a href="https://tunahanbasri.github.io/touchpainted/">Website</a> ·
   <a href="https://github.com/TunahanBasri/touchpainted/releases/latest">Download</a>
 </p>
 
@@ -42,8 +43,8 @@ It is written in Rust with no external crates. It calls Win32 and the Windows HI
 
 ## Usage
 
-1. Download `touchpainted.exe` (or the zip) from [Releases](https://github.com/TunahanBasri/touchpainted/releases/latest) and run it. It has no installer and lives in the system tray. `config.json` is created next to the executable on first run.
-2. Open the overlay with a two-finger double-tap, `Ctrl+Space`, or a left click on the tray icon.
+1. Download `touchpainted.exe` (or the zip) from [Releases](https://github.com/TunahanBasri/touchpainted/releases/latest) and run it. It has no installer and lives in the system tray. `config.json` is created next to the executable on first run. Auto-start at Windows logon is off by default; you can enable **Start with Windows** anytime from the gear Settings panel or the tray menu (writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with `--autostart` so it starts silently in the tray).
+2. Open the overlay with a two-finger double-tap, `Ctrl+Space` (configurable or toggleable in the gear Settings panel), or a left click on the tray icon.
 3. Draw a letter and lift your fingers. The bound program starts and the overlay closes.
 4. To close without launching, press `Esc`, click the close button, or wait for the idle timeout.
 

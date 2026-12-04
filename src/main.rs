@@ -42,6 +42,7 @@ pub fn log_line(msg: &str) {
 type HWND = *mut std::ffi::c_void;
 type HANDLE = *mut std::ffi::c_void;
 type HMENU = *mut std::ffi::c_void;
+type HKEY = *mut std::ffi::c_void;
 type HICON = *mut std::ffi::c_void;
 type HRAWINPUT = *mut std::ffi::c_void;
 type LRESULT = isize;
@@ -442,6 +443,132 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
     fn CoUninitialize();
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(
+        hKey: HKEY,
+        lpSubKey: *const u16,
+        ulOptions: u32,
+        samDesired: u32,
+        phkResult: *mut HKEY,
+    ) -> i32;
+    fn RegCreateKeyExW(
+        hKey: HKEY,
+        lpSubKey: *const u16,
+        Reserved: u32,
+        lpClass: *const u16,
+        dwOptions: u32,
+        samDesired: u32,
+        lpSecurityAttributes: *mut std::ffi::c_void,
+        phkResult: *mut HKEY,
+        lpdwDisposition: *mut u32,
+    ) -> i32;
+    fn RegQueryValueExW(
+        hKey: HKEY,
+        lpValueName: *const u16,
+        lpReserved: *mut u32,
+        lpType: *mut u32,
+        lpData: *mut u8,
+        lpcbData: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        hKey: HKEY,
+        lpValueName: *const u16,
+        Reserved: u32,
+        dwType: u32,
+        lpData: *const u8,
+        cbData: u32,
+    ) -> i32;
+    fn RegDeleteValueW(hKey: HKEY, lpValueName: *const u16) -> i32;
+    fn RegCloseKey(hKey: HKEY) -> i32;
+}
+
+const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+const KEY_QUERY_VALUE: u32 = 0x0001;
+const KEY_SET_VALUE: u32 = 0x0002;
+const REG_SZ: u32 = 1;
+const ERROR_SUCCESS: i32 = 0;
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+
+const STARTUP_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_VALUE_NAME: &str = "touchpainted";
+
+fn is_run_at_startup_enabled() -> bool {
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        let subkey = to_wide(STARTUP_RUN_SUBKEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut hkey) != ERROR_SUCCESS {
+            return false;
+        }
+        let val_name = to_wide(STARTUP_VALUE_NAME);
+        let mut reg_type: u32 = 0;
+        let mut cb_data: u32 = 0;
+        let st = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            null_mut(),
+            &mut reg_type,
+            null_mut(),
+            &mut cb_data,
+        );
+        RegCloseKey(hkey);
+        st == ERROR_SUCCESS && reg_type == REG_SZ && cb_data > 0
+    }
+}
+
+fn set_run_at_startup(enable: bool) -> bool {
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        let subkey = to_wide(STARTUP_RUN_SUBKEY);
+        let st = if enable {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                null(),
+                0,
+                KEY_SET_VALUE,
+                null_mut(),
+                &mut hkey,
+                null_mut(),
+            )
+        } else {
+            RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey)
+        };
+
+        if st != ERROR_SUCCESS {
+            return !enable && st == ERROR_FILE_NOT_FOUND;
+        }
+
+        let val_name = to_wide(STARTUP_VALUE_NAME);
+        let res = if enable {
+            let exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(_) => {
+                    RegCloseKey(hkey);
+                    return false;
+                }
+            };
+            let cmd = format!("\"{}\" --autostart", exe.display());
+            let wide = to_wide(&cmd);
+            RegSetValueExW(
+                hkey,
+                val_name.as_ptr(),
+                0,
+                REG_SZ,
+                wide.as_ptr() as *const u8,
+                (wide.len() * 2) as u32,
+            ) == ERROR_SUCCESS
+        } else {
+            let del = RegDeleteValueW(hkey, val_name.as_ptr());
+            del == ERROR_SUCCESS || del == ERROR_FILE_NOT_FOUND
+        };
+
+        RegCloseKey(hkey);
+        res
+    }
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -958,6 +1085,7 @@ pub struct AppConfig {
     pub hotkey_enabled: bool,
     pub hotkey_mods: u32,
     pub hotkey_vk: u32,
+    pub onboarding_done: bool,
     pub rules: Vec<GestureRule>,
 }
 
@@ -1046,6 +1174,7 @@ pub fn load_config(path: &str) -> AppConfig {
                 hotkey_enabled: true,
                 hotkey_mods: MOD_CONTROL,
                 hotkey_vk: VK_SPACE,
+                onboarding_done: false,
                 rules: default_rules,
             };
         }
@@ -1055,6 +1184,7 @@ pub fn load_config(path: &str) -> AppConfig {
     let hotkey_enabled = extract_json_bool(&content, "hotkey_enabled").unwrap_or(true);
     let hotkey_mods = extract_json_u128(&content, "hotkey_mods").unwrap_or(MOD_CONTROL as u128) as u32;
     let hotkey_vk = extract_json_u128(&content, "hotkey_vk").unwrap_or(VK_SPACE as u128) as u32;
+    let onboarding_done = extract_json_bool(&content, "onboarding_done").unwrap_or(false);
 
     let mut rules = Vec::new();
     for block in content.split('{').skip(2) {
@@ -1083,6 +1213,7 @@ pub fn load_config(path: &str) -> AppConfig {
         hotkey_enabled,
         hotkey_mods,
         hotkey_vk,
+        onboarding_done,
         rules: if rules.is_empty() { default_rules } else { rules },
     }
 }
@@ -1153,11 +1284,12 @@ pub fn save_rules_to_config(
     hotkey_enabled: bool,
     hotkey_mods: u32,
     hotkey_vk: u32,
+    onboarding_done: bool,
     rules: &[GestureRule],
 ) {
     let mut out = format!(
-        "{{\n  \"idle_timeout_ms\": {},\n  \"hotkey_enabled\": {},\n  \"hotkey_mods\": {},\n  \"hotkey_vk\": {},\n  \"gestures\": [\n",
-        idle_timeout_ms, hotkey_enabled, hotkey_mods, hotkey_vk
+        "{{\n  \"idle_timeout_ms\": {},\n  \"hotkey_enabled\": {},\n  \"hotkey_mods\": {},\n  \"hotkey_vk\": {},\n  \"onboarding_done\": {},\n  \"gestures\": [\n",
+        idle_timeout_ms, hotkey_enabled, hotkey_mods, hotkey_vk, onboarding_done
     );
     for (i, r) in rules.iter().enumerate() {
         out.push_str("    {\n");
@@ -1258,6 +1390,9 @@ pub struct AppState {
     pub hotkey_enabled: bool,
     pub hotkey_mods: u32,
     pub hotkey_vk: u32,
+    pub start_with_windows: bool,
+    pub onboarding_done: bool,
+    pub anim_tick: u32,
     pub is_settings_mode: bool,
     pub is_capturing_hotkey: bool,
     pub status_text: String,
@@ -1277,6 +1412,7 @@ impl AppState {
                 cfg.hotkey_enabled,
                 cfg.hotkey_mods,
                 cfg.hotkey_vk,
+                cfg.onboarding_done,
                 &cfg.rules,
             );
         }
@@ -1313,6 +1449,9 @@ impl AppState {
             hotkey_enabled: cfg.hotkey_enabled,
             hotkey_mods: cfg.hotkey_mods,
             hotkey_vk: cfg.hotkey_vk,
+            start_with_windows: is_run_at_startup_enabled(),
+            onboarding_done: cfg.onboarding_done,
+            anim_tick: 0,
             is_settings_mode: false,
             is_capturing_hotkey: false,
             status_text: "✨ Touchpad'de 1 veya 2 parmağınızı kaydırarak harf çizin...".to_string(),
@@ -1368,6 +1507,10 @@ impl AppState {
 
         log_line(&format!("🔴 [HUD KAPANDI] Sebep: {}", reason));
 
+        if self.is_settings_mode && !self.onboarding_done {
+            self.onboarding_done = true;
+            self.persist_config();
+        }
         self.is_hud_visible = false;
         self.is_teaching_mode = false;
         self.is_settings_mode = false;
@@ -1398,8 +1541,16 @@ impl AppState {
             self.hotkey_enabled,
             self.hotkey_mods,
             self.hotkey_vk,
+            self.onboarding_done,
             &self.rules,
         );
+    }
+
+    pub fn complete_onboarding(&mut self) {
+        if !self.onboarding_done {
+            self.onboarding_done = true;
+            self.persist_config();
+        }
     }
 
     pub fn apply_global_hotkey(&self) -> bool {
@@ -1442,6 +1593,7 @@ impl AppState {
             }
             self.status_text = "⚙️ Ayarlar: Açma kısayolunu açıp kapatabilir veya değiştirebilirsiniz.".to_string();
         } else {
+            self.complete_onboarding();
             if self.is_hud_visible {
                 unsafe {
                     RegisterHotKey(self.hud_hwnd, 2, 0, VK_ESCAPE);
@@ -1550,6 +1702,25 @@ impl AppState {
 
     pub fn reset_hotkey_default(&mut self) {
         self.finish_hotkey_capture(MOD_CONTROL, VK_SPACE);
+    }
+
+    pub fn toggle_start_with_windows(&mut self) {
+        let target = !self.start_with_windows;
+        let ok = set_run_at_startup(target);
+        self.start_with_windows = is_run_at_startup_enabled();
+        self.last_activity_time = Instant::now();
+        self.status_text = if !ok {
+            "⚠️ Windows başlangıç kaydı güncellenemedi.".to_string()
+        } else if self.start_with_windows {
+            "✅ Windows ile otomatik başlatma açıldı (Tepside sessiz başlar).".to_string()
+        } else {
+            "🔕 Windows ile otomatik başlatma kapatıldı.".to_string()
+        };
+        unsafe {
+            if !self.hud_hwnd.is_null() {
+                InvalidateRect(self.hud_hwnd, null(), 0);
+            }
+        }
     }
 
     pub fn toggle_teaching_mode(&mut self) {
@@ -2068,7 +2239,7 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         };
                         let old_b = SelectObject(mem_dc, toggle_bg);
                         let old_p = SelectObject(mem_dc, toggle_pen);
-                        RoundRect(mem_dc, 344, 134, 492, 170, 10, 10);
+                        RoundRect(mem_dc, 344, 112, 492, 144, 10, 10);
                         SelectObject(mem_dc, old_b);
                         SelectObject(mem_dc, old_p);
                         DeleteObject(toggle_bg);
@@ -2086,7 +2257,7 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         };
                         let old_b = SelectObject(mem_dc, key_bg);
                         let old_p = SelectObject(mem_dc, key_pen);
-                        RoundRect(mem_dc, 246, 194, 386, 230, 10, 10);
+                        RoundRect(mem_dc, 246, 154, 386, 186, 10, 10);
                         SelectObject(mem_dc, old_b);
                         SelectObject(mem_dc, old_p);
                         DeleteObject(key_bg);
@@ -2096,7 +2267,7 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         let chg_pen = CreatePen(PS_SOLID, 1, rgb(85, 115, 160));
                         let old_b = SelectObject(mem_dc, chg_bg);
                         let old_p = SelectObject(mem_dc, chg_pen);
-                        RoundRect(mem_dc, 396, 194, 492, 230, 10, 10);
+                        RoundRect(mem_dc, 396, 154, 492, 186, 10, 10);
                         SelectObject(mem_dc, old_b);
                         SelectObject(mem_dc, old_p);
                         DeleteObject(chg_bg);
@@ -2106,11 +2277,73 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         let rst_pen = CreatePen(PS_SOLID, 1, rgb(64, 80, 110));
                         let old_b = SelectObject(mem_dc, rst_bg);
                         let old_p = SelectObject(mem_dc, rst_pen);
-                        RoundRect(mem_dc, 246, 254, 492, 288, 10, 10);
+                        RoundRect(mem_dc, 246, 194, 492, 222, 10, 10);
                         SelectObject(mem_dc, old_b);
                         SelectObject(mem_dc, old_p);
                         DeleteObject(rst_bg);
                         DeleteObject(rst_pen);
+
+                        // İlk açılışta "Windows ile Başlat" kutusunun etrafında hafif nabızlı ışık vurgusu
+                        if !app.onboarding_done {
+                            let pulse_color = if (app.anim_tick / 5) % 2 == 0 {
+                                rgb(255, 225, 95)
+                            } else {
+                                rgb(70, 255, 200)
+                            };
+                            let pulse_brush = CreateSolidBrush(rgb(17, 21, 30));
+                            let pulse_pen = CreatePen(PS_SOLID, 2, pulse_color);
+                            let old_b = SelectObject(mem_dc, pulse_brush);
+                            let old_p = SelectObject(mem_dc, pulse_pen);
+                            RoundRect(mem_dc, 340, 230, 496, 272, 12, 12);
+                            SelectObject(mem_dc, old_b);
+                            SelectObject(mem_dc, old_p);
+                            DeleteObject(pulse_brush);
+                            DeleteObject(pulse_pen);
+                        }
+
+                        let win_bg = if app.start_with_windows {
+                            CreateSolidBrush(rgb(18, 128, 92))
+                        } else {
+                            CreateSolidBrush(rgb(64, 38, 46))
+                        };
+                        let win_pen = if app.start_with_windows {
+                            CreatePen(PS_SOLID, 1, rgb(70, 255, 200))
+                        } else {
+                            CreatePen(PS_SOLID, 1, rgb(185, 85, 95))
+                        };
+                        let old_b = SelectObject(mem_dc, win_bg);
+                        let old_p = SelectObject(mem_dc, win_pen);
+                        RoundRect(mem_dc, 344, 234, 492, 268, 10, 10);
+                        SelectObject(mem_dc, old_b);
+                        SelectObject(mem_dc, old_p);
+                        DeleteObject(win_bg);
+                        DeleteObject(win_pen);
+
+                        // 💡 Ampul Kullanım Rehberi Kartı
+                        let tip_bg = CreateSolidBrush(rgb(20, 28, 42));
+                        let tip_pen = if !app.onboarding_done {
+                            CreatePen(PS_SOLID, 1, rgb(185, 145, 55))
+                        } else {
+                            CreatePen(PS_SOLID, 1, rgb(52, 72, 102))
+                        };
+                        let old_b = SelectObject(mem_dc, tip_bg);
+                        let old_p = SelectObject(mem_dc, tip_pen);
+                        RoundRect(mem_dc, 36, 278, 504, 346, 10, 10);
+                        SelectObject(mem_dc, old_b);
+                        SelectObject(mem_dc, old_p);
+                        DeleteObject(tip_bg);
+                        DeleteObject(tip_pen);
+
+                        // [✨ Anladım, Çizime Başla] / [✍️ Çizim Ekranına Dön]
+                        let ok_bg = CreateSolidBrush(rgb(18, 128, 92));
+                        let ok_pen = CreatePen(PS_SOLID, 1, rgb(70, 255, 200));
+                        let old_b = SelectObject(mem_dc, ok_bg);
+                        let old_p = SelectObject(mem_dc, ok_pen);
+                        RoundRect(mem_dc, 155, 356, 385, 386, 10, 10);
+                        SelectObject(mem_dc, old_b);
+                        SelectObject(mem_dc, old_p);
+                        DeleteObject(ok_bg);
+                        DeleteObject(ok_pen);
                     } else {
                         // 4. FOSFORLU NEON ÇİZGİLER (Auto-Fit İzdüşüm ile)
                         let canvas_pts = app.project_points_to_canvas();
@@ -2247,8 +2480,13 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         );
                         let old_f = SelectObject(mem_dc, set_title_font);
                         SetTextColor(mem_dc, rgb(70, 255, 200));
-                        let mut st_hdr = RECT { left: 44, top: 84, right: 492, bottom: 114 };
-                        DrawTextW(mem_dc, to_wide("⚙️ Açma Kısayolu Ayarları").as_ptr(), -1, &mut st_hdr, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                        let mut st_hdr = RECT { left: 44, top: 78, right: 496, bottom: 104 };
+                        let hdr_txt = if !app.onboarding_done {
+                            "💡 Hoş Geldiniz — Hızlı Kurulum & Ayarlar"
+                        } else {
+                            "⚙️ Ayarlar"
+                        };
+                        DrawTextW(mem_dc, to_wide(hdr_txt).as_ptr(), -1, &mut st_hdr, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
                         SelectObject(mem_dc, old_f);
                         DeleteObject(set_title_font);
 
@@ -2258,18 +2496,21 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         );
                         let old_f = SelectObject(mem_dc, set_font);
                         SetTextColor(mem_dc, rgb(225, 232, 245));
-                        let mut l1 = RECT { left: 44, top: 134, right: 330, bottom: 170 };
+                        let mut l1 = RECT { left: 44, top: 112, right: 330, bottom: 144 };
                         DrawTextW(mem_dc, to_wide("Klavye ile Açma Kısayolu").as_ptr(), -1, &mut l1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-                        let mut l2 = RECT { left: 44, top: 194, right: 240, bottom: 230 };
+                        let mut l2 = RECT { left: 44, top: 154, right: 240, bottom: 186 };
                         DrawTextW(mem_dc, to_wide("Atanan Kısayol").as_ptr(), -1, &mut l2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
+                        let mut l3 = RECT { left: 44, top: 234, right: 330, bottom: 268 };
+                        DrawTextW(mem_dc, to_wide("Windows ile Başlat").as_ptr(), -1, &mut l3, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
                         SetTextColor(mem_dc, rgb(245, 250, 255));
-                        let mut t_rc = RECT { left: 344, top: 134, right: 492, bottom: 170 };
+                        let mut t_rc = RECT { left: 344, top: 112, right: 492, bottom: 144 };
                         let t_txt = if app.hotkey_enabled { "Açık" } else { "Kapalı" };
                         DrawTextW(mem_dc, to_wide(t_txt).as_ptr(), -1, &mut t_rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
-                        let mut k_rc = RECT { left: 246, top: 194, right: 386, bottom: 230 };
+                        let mut k_rc = RECT { left: 246, top: 154, right: 386, bottom: 186 };
                         let k_txt = if app.is_capturing_hotkey {
                             "Tuşa basın...".to_string()
                         } else {
@@ -2277,19 +2518,34 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         };
                         DrawTextW(mem_dc, to_wide(&k_txt).as_ptr(), -1, &mut k_rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
-                        let mut c_rc = RECT { left: 396, top: 194, right: 492, bottom: 230 };
+                        let mut c_rc = RECT { left: 396, top: 154, right: 492, bottom: 186 };
                         let c_txt = if app.is_capturing_hotkey { "Bekleniyor" } else { "Değiştir" };
                         DrawTextW(mem_dc, to_wide(c_txt).as_ptr(), -1, &mut c_rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
                         SetTextColor(mem_dc, rgb(175, 190, 215));
-                        let mut r_rc = RECT { left: 246, top: 254, right: 492, bottom: 288 };
+                        let mut r_rc = RECT { left: 246, top: 194, right: 492, bottom: 222 };
                         DrawTextW(mem_dc, to_wide("Varsayılana Sıfırla (Ctrl + Space)").as_ptr(), -1, &mut r_rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
-                        SetTextColor(mem_dc, rgb(135, 150, 175));
-                        let mut h1 = RECT { left: 44, top: 316, right: 492, bottom: 342 };
-                        DrawTextW(mem_dc, to_wide("• 2 parmak çift dokunuş (Tık-Tık) her zaman aktiftir.").as_ptr(), -1, &mut h1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-                        let mut h2 = RECT { left: 44, top: 344, right: 492, bottom: 370 };
-                        DrawTextW(mem_dc, to_wide("• Kısayol kapatılırsa klavyeden yanlışlıkla pencere açılmaz.").as_ptr(), -1, &mut h2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                        SetTextColor(mem_dc, rgb(245, 250, 255));
+                        let mut w_rc = RECT { left: 344, top: 234, right: 492, bottom: 268 };
+                        let w_txt = if app.start_with_windows { "Açık" } else { "Kapalı" };
+                        DrawTextW(mem_dc, to_wide(w_txt).as_ptr(), -1, &mut w_rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+
+                        SetTextColor(mem_dc, rgb(255, 225, 130));
+                        let mut h1 = RECT { left: 48, top: 286, right: 494, bottom: 312 };
+                        DrawTextW(mem_dc, to_wide("💡 Touchpad'de 2 parmak çift dokun (Tık-Tık) ➜ C, V, M, S, W çiz.").as_ptr(), -1, &mut h1, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                        SetTextColor(mem_dc, rgb(180, 200, 228));
+                        let mut h2 = RECT { left: 48, top: 314, right: 494, bottom: 340 };
+                        DrawTextW(mem_dc, to_wide("💡 PC açılışında otomatik hazır olması için 'Windows ile Başlat'ı aç.").as_ptr(), -1, &mut h2, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+
+                        SetTextColor(mem_dc, rgb(245, 255, 250));
+                        let mut ok_rc = RECT { left: 155, top: 356, right: 385, bottom: 386 };
+                        let ok_txt = if !app.onboarding_done {
+                            "✨ Anladım, Çizime Başla"
+                        } else {
+                            "✍️ Çizim Ekranına Dön"
+                        };
+                        DrawTextW(mem_dc, to_wide(ok_txt).as_ptr(), -1, &mut ok_rc, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
                         SelectObject(mem_dc, old_f);
                         DeleteObject(set_font);
@@ -2383,12 +2639,16 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                             .take(3)
                             .map(|r| format!("[{}: {}]", r.letter, r.name))
                             .collect();
-                        let footer_str = format!(
-                            "{}{}  [ESC: Kapat ({}sn)]",
-                            finger_badge,
-                            shortcuts.join("  "),
-                            rem_sec
-                        );
+                        let footer_str = if app.is_settings_mode {
+                            "⚙️ Ayarlar açık — geri sayım duraklatıldı  [ESC: Kapat]".to_string()
+                        } else {
+                            format!(
+                                "{}{}  [ESC: Kapat ({}sn)]",
+                                finger_badge,
+                                shortcuts.join("  "),
+                                rem_sec
+                            )
+                        };
                         let foot_wide = to_wide(&footer_str);
                         DrawTextW(mem_dc, foot_wide.as_ptr(), -1, &mut foot_rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
                         SelectObject(mem_dc, old_f);
@@ -2424,12 +2684,17 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         return 0;
                     }
                     if app.is_settings_mode {
-                        if x >= 344 && x <= 492 && y >= 134 && y <= 170 {
+                        if x >= 344 && x <= 492 && y >= 112 && y <= 144 {
                             app.toggle_hotkey_enabled();
-                        } else if x >= 396 && x <= 492 && y >= 194 && y <= 230 {
+                        } else if x >= 396 && x <= 492 && y >= 154 && y <= 186 {
                             app.start_hotkey_capture();
-                        } else if x >= 246 && x <= 492 && y >= 254 && y <= 288 {
+                        } else if x >= 246 && x <= 492 && y >= 194 && y <= 222 {
                             app.reset_hotkey_default();
+                        } else if x >= 344 && x <= 492 && y >= 234 && y <= 268 {
+                            app.toggle_start_with_windows();
+                        } else if x >= 155 && x <= 385 && y >= 356 && y <= 386 {
+                            app.complete_onboarding();
+                            app.toggle_settings_mode();
                         }
                         return 0;
                     }
@@ -2560,7 +2825,8 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                     // 100ms Watchdog: ESC, parmak kalkış temizliği, odak bağımsız harf seçimi ve kapanma sayacı
                     if let Some(ref mut app) = GLOBAL_APP {
                         if app.is_hud_visible {
-                            if (GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000) != 0 {
+                            app.anim_tick = app.anim_tick.wrapping_add(1);
+                            if !app.is_capturing_hotkey && (GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000) != 0 {
                                 app.hide_hud("ESC Tuşu (AsyncKey)");
                                 return 0;
                             }
@@ -2593,15 +2859,17 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                                     }
                                 }
                             }
-                            let effective_timeout = if app.is_teaching_mode {
-                                app.idle_timeout_ms.max(12000)
-                            } else {
-                                app.idle_timeout_ms
-                            };
-                            let elapsed = app.last_activity_time.elapsed().as_millis();
-                            if elapsed >= effective_timeout {
-                                app.hide_hud(&format!("{}sn Hareketsizlik Süresi Doldu", effective_timeout / 1000));
-                                return 0;
+                            if !app.is_settings_mode {
+                                let effective_timeout = if app.is_teaching_mode {
+                                    app.idle_timeout_ms.max(12000)
+                                } else {
+                                    app.idle_timeout_ms
+                                };
+                                let elapsed = app.last_activity_time.elapsed().as_millis();
+                                if elapsed >= effective_timeout {
+                                    app.hide_hud(&format!("{}sn Hareketsizlik Süresi Doldu", effective_timeout / 1000));
+                                    return 0;
+                                }
                             }
                             InvalidateRect(hwnd, null(), 0);
                         }
@@ -2667,6 +2935,10 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                     let h_menu = CreatePopupMenu();
                     if !h_menu.is_null() {
                         let is_paused = GLOBAL_APP.as_ref().map(|a| a.is_paused).unwrap_or(false);
+                        let start_win = GLOBAL_APP
+                            .as_ref()
+                            .map(|a| a.start_with_windows)
+                            .unwrap_or_else(is_run_at_startup_enabled);
                         let open_label = if let Some(ref a) = GLOBAL_APP {
                             if a.hotkey_enabled {
                                 format!("✨ Çizim Ekranını Aç ({})", format_hotkey(a.hotkey_mods, a.hotkey_vk))
@@ -2686,6 +2958,12 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                             "⏸️ Çift Tık Algılamayı Duraklat"
                         };
                         AppendMenuW(h_menu, MF_STRING, 104, to_wide(pause_txt).as_ptr());
+                        let startup_txt = if start_win {
+                            "✅ Windows ile Başlat (Açık)"
+                        } else {
+                            "⬜ Windows ile Başlat (Kapalı)"
+                        };
+                        AppendMenuW(h_menu, MF_STRING, 107, to_wide(startup_txt).as_ptr());
                         AppendMenuW(h_menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(h_menu, MF_STRING, 105, to_wide("🚪 Çıkış (Tamamen Kapat)").as_ptr());
 
@@ -2736,6 +3014,11 @@ unsafe extern "system" fn hud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                     106 => {
                         if let Some(ref mut app) = GLOBAL_APP {
                             app.show_hud("WH_MOUSE_LL 2-Parmak Çift Tık");
+                        }
+                    }
+                    107 => {
+                        if let Some(ref mut app) = GLOBAL_APP {
+                            app.toggle_start_with_windows();
                         }
                     }
                     _ => {}
@@ -2944,6 +3227,7 @@ fn main() {
     let pos_x = (screen_w - win_w) / 2;
     let pos_y = (screen_h - win_h) / 2;
 
+    let is_autostart = std::env::args().any(|a| a == "--autostart");
     let mut app = AppState::new(pos_x, pos_y, win_w, win_h);
 
     let hud_class = to_wide("TouchPaintedHUD");
@@ -3003,8 +3287,19 @@ fn main() {
         GLOBAL_APP = Some(app);
     }
 
-    if let Some(a) = unsafe { &mut GLOBAL_APP } {
-        a.show_hud("İlk Başlangıç Hoş Geldin Ekranı (4sn)");
+    if !is_autostart {
+        if let Some(a) = unsafe { &mut GLOBAL_APP } {
+            a.show_hud("İlk Başlangıç Ekranı");
+            if !a.onboarding_done {
+                a.toggle_settings_mode();
+                a.status_text =
+                    "💡 İlk Kurulum: İsterseniz 'Windows ile Başlat'ı açıp çizime geçebilirsiniz."
+                        .to_string();
+                unsafe {
+                    InvalidateRect(a.hud_hwnd, null(), 0);
+                }
+            }
+        }
     }
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };

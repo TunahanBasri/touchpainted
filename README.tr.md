@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="README.md">English</a> ·
+  <a href="https://tunahanbasri.github.io/touchpainted/">Web Sitesi</a> ·
   <a href="https://github.com/TunahanBasri/touchpainted/releases/latest">İndir</a>
 </p>
 
@@ -35,8 +36,8 @@ Rust ile, hiçbir harici crate kullanılmadan yazılmıştır. Win32 ve Windows 
 
 ## Kullanım
 
-1. [Releases](https://github.com/TunahanBasri/touchpainted/releases/latest) sayfasından `touchpainted.exe` dosyasını (veya zip'i) indirip çalıştırın. Kurulum gerektirmez, sistem tepsisinde çalışır. İlk açılışta `.exe`'nin yanına `config.json` oluşturulur.
-2. Pencereyi açmak için touchpad'e iki parmakla çift dokunun, `Ctrl+Space` tuşlarına basın veya tepsi simgesine sol tıklayın.
+1. [Releases](https://github.com/TunahanBasri/touchpainted/releases/latest) sayfasından `touchpainted.exe` dosyasını (veya zip'i) indirip çalıştırın. Kurulum gerektirmez, sistem tepsisinde çalışır. İlk açılışta `.exe`'nin yanına `config.json` oluşturulur. Windows açılışında otomatik başlatma varsayılan olarak kapalıdır; isterseniz dişli simgesindeki Ayarlar panelinden veya tepsi menüsünden **Windows ile Başlat** seçeneğini açabilirsiniz (`--autostart` ile tepside sessiz başlar).
+2. Pencereyi açmak için touchpad'e iki parmakla çift dokunun, `Ctrl+Space` tuşlarına basın (dişli Ayarlar panelinden değiştirilebilir veya kapatılabilir) veya tepsi simgesine sol tıklayın.
 3. Harfi çizip parmaklarınızı kaldırın. Bağlı program açılır ve pencere kapanır.
 4. Hiçbir şey açmadan kapatmak için `Esc` tuşuna basın, kapatma düğmesine tıklayın veya bekleme süresinin dolmasını bekleyin.
 
